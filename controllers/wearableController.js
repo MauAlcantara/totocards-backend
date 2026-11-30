@@ -2,16 +2,16 @@
 
 // Estado global y reactivo de telemetría entre Wear OS (Emulador/Físico) y Frontend Web
 let estadoGlobal = {
-    conectado: true,
-    dispositivo: 'Wear OS Emulator (XL Round)',
-    modelo: 'Wear OS · 1.28"',
-    protocolo: 'Bridge HTTP / 10.0.2.2 (GATT Emulado)',
-    bpm: 78,
-    bateria: 100,
-    modo: 'MODO APERTURA',
-    latenciaMs: 120,
+    conectado: false,
+    dispositivo: 'Sin dispositivo vinculado',
+    modelo: 'Wear OS',
+    protocolo: 'Bridge HTTP / 10.0.2.2',
+    bpm: 0,
+    bateria: null,
+    modo: 'DESCONECTADO',
+    latenciaMs: 0,
     pulsoBasal: 70,
-    ultimaLectura: new Date().toISOString()
+    ultimaLectura: null
 };
 
 // Cola de notificaciones pendientes para Wear OS (Práctica 4)
@@ -66,7 +66,15 @@ const recibirTelemetria = (req, res) => {
 
 // Consultar telemetría actual (GET /api/wearable/telemetria)
 const obtenerTelemetria = (req, res) => {
-    res.status(200).json(estadoGlobal);
+    const ultimaTs = estadoGlobal.ultimaLectura ? new Date(estadoGlobal.ultimaLectura).getTime() : 0;
+    const emuladorActivo = Boolean(ultimaTs && (Date.now() - ultimaTs <= 12000));
+
+    res.status(200).json({
+        ...estadoGlobal,
+        emuladorActivo,
+        conectado: Boolean(estadoGlobal.conectado && emuladorActivo),
+        bpm: emuladorActivo ? estadoGlobal.bpm : 0
+    });
 };
 
 // Probar vibración háptica en el reloj (POST /api/wearable/vibrar)
@@ -87,21 +95,36 @@ const probarVibracion = (req, res) => {
     });
 };
 
-// Enviar notificación al smartwatch (POST /api/wearable/notificacion) - Práctica 4
+// Enmascarar datos sensibles (tarjetas, CVV, tokens, contraseñas) para proteger notificaciones en pantalla (SW-01)
+const enmascararDatosSensibles = (texto) => {
+    if (!texto) return '';
+    return String(texto)
+        // Enmascarar posibles números de tarjeta de 12 a 19 dígitos (con o sin espacios/guiones)
+        .replace(/\b(?:\d[ -]*?){12,19}\b/g, '****-****')
+        // Enmascarar tokens Bearer o JWT
+        .replace(/eyJ[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+/g, '[TOKEN_OCULTO]')
+        // Enmascarar claves/contraseñas explícitas
+        .replace(/(password|clave|cvv|pin)\s*[:=]\s*\S+/gi, '$1: [PROTEGIDO]');
+};
+
+// Enviar notificación al smartwatch (POST /api/wearable/notificacion) - Práctica 4 y SW-01
 const enviarNotificacion = (req, res) => {
-    const { titulo, mensaje, icono, vibrar } = req.body;
+    const { titulo, mensaje, icono, vibrar, pantallaBloqueada } = req.body;
 
     if (!titulo || !mensaje) {
         return res.status(400).json({ mensaje: 'Título y mensaje son requeridos para la notificación.' });
     }
 
-    const tituloConciso = String(titulo).trim().slice(0, 30);
-    const mensajeCondensado = String(mensaje).trim().slice(0, 45);
+    const tituloLimpio = enmascararDatosSensibles(titulo).trim().slice(0, 30);
+    const mensajeLimpio = enmascararDatosSensibles(mensaje).trim().slice(0, 45);
+    const mensajePrivado = '🔒 Contenido oculto en pantalla bloqueada';
 
     const notificacion = {
         id: Date.now(),
-        titulo: tituloConciso,
-        mensaje: mensajeCondensado,
+        idUsuario: req.usuarioLogueado ? req.usuarioLogueado.id : null,
+        titulo: pantallaBloqueada ? 'Notificación Privada' : tituloLimpio,
+        mensaje: pantallaBloqueada ? mensajePrivado : mensajeLimpio,
+        mensajePrivado,
         icono: icono || 'alerta',
         vibrar: vibrar !== undefined ? Boolean(vibrar) : true,
         timestamp: new Date().toISOString()
@@ -117,8 +140,16 @@ const enviarNotificacion = (req, res) => {
 
 // Obtener y consumir notificaciones pendientes desde el Wear OS (GET /api/wearable/notificaciones)
 const consumirNotificaciones = (req, res) => {
-    const pendientes = [...colaNotificaciones];
-    colaNotificaciones = [];
+    const idUsuarioSolicitante = req.usuarioLogueado ? req.usuarioLogueado.id : null;
+
+    let pendientes;
+    if (idUsuarioSolicitante !== null) {
+        pendientes = colaNotificaciones.filter(n => !n.idUsuario || n.idUsuario === idUsuarioSolicitante);
+        colaNotificaciones = colaNotificaciones.filter(n => n.idUsuario && n.idUsuario !== idUsuarioSolicitante);
+    } else {
+        pendientes = [...colaNotificaciones];
+        colaNotificaciones = [];
+    }
 
     res.status(200).json({
         total: pendientes.length,
@@ -126,15 +157,25 @@ const consumirNotificaciones = (req, res) => {
     });
 };
 
-// Calibrar pulso basal (POST /api/wearable/calibrar)
+// Calibrar pulso basal (POST /api/wearable/calibrar) - SW-05 Validación de integridad
 const recalibrarPulsoBasal = (req, res) => {
-    const { pulsoBasal } = req.body;
-    const valor = (pulsoBasal && !isNaN(Number(pulsoBasal))) ? Number(pulsoBasal) : (estadoGlobal.bpm || 70);
-    estadoGlobal.pulsoBasal = valor;
+    const { pulsoBasal } = req.body || {};
+
+    if (pulsoBasal !== undefined && pulsoBasal !== null) {
+        const num = Number(pulsoBasal);
+        if (isNaN(num) || num < 40 || num > 180) {
+            return res.status(400).json({
+                mensaje: 'Valor de pulso basal fuera de rango fisiológico permitido (40 - 180 BPM).'
+            });
+        }
+        estadoGlobal.pulsoBasal = Math.round(num);
+    } else {
+        estadoGlobal.pulsoBasal = estadoGlobal.bpm >= 40 && estadoGlobal.bpm <= 180 ? estadoGlobal.bpm : 70;
+    }
 
     res.status(200).json({
         mensaje: 'Pulso basal recalibrado',
-        pulsoBasal: valor
+        pulsoBasal: estadoGlobal.pulsoBasal
     });
 };
 
@@ -146,10 +187,12 @@ const cambiarEstadoConexion = (req, res) => {
 
     if (!nuevoEstado) {
         estadoGlobal.bpm = 0;
+        estadoGlobal.bateria = null;
         estadoGlobal.modo = 'DESCONECTADO';
-    } else {
-        estadoGlobal.bpm = 78;
-        estadoGlobal.modo = 'MODO APERTURA';
+        estadoGlobal.ultimaLectura = null;
+    } else if (!estadoGlobal.ultimaLectura) {
+        estadoGlobal.bpm = 0;
+        estadoGlobal.modo = 'ESPERANDO EMULADOR';
     }
 
     res.status(200).json({
@@ -160,13 +203,15 @@ const cambiarEstadoConexion = (req, res) => {
 
 // Encolar notificación directamente desde otros controladores (ej. pedidoController al comprar)
 const encolarNotificacionParaUsuario = (idUsuario, notif) => {
-    const tituloConciso = String(notif.titulo || 'Alerta').trim().slice(0, 30);
-    const mensajeCondensado = String(notif.mensaje || '').trim().slice(0, 45);
+    const tituloConciso = enmascararDatosSensibles(notif.titulo || 'Alerta').trim().slice(0, 30);
+    const mensajeCondensado = enmascararDatosSensibles(notif.mensaje || '').trim().slice(0, 45);
 
     colaNotificaciones.push({
         id: Date.now(),
+        idUsuario: idUsuario || null,
         titulo: tituloConciso,
         mensaje: mensajeCondensado,
+        mensajePrivado: '🔒 Compra confirmada · Desbloquea para ver',
         icono: notif.icono || 'compra',
         vibrar: notif.vibrar !== undefined ? Boolean(notif.vibrar) : true,
         timestamp: new Date().toISOString()
@@ -181,5 +226,6 @@ module.exports = {
     consumirNotificaciones,
     recalibrarPulsoBasal,
     cambiarEstadoConexion,
-    encolarNotificacionParaUsuario
+    encolarNotificacionParaUsuario,
+    enmascararDatosSensibles
 };
