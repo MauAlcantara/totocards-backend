@@ -214,3 +214,41 @@ test('Hardening 6: Wearable exige sesión en acciones web, no filtra notificacio
   assert.strictEqual(resPropietario.body.total, 50);
   assert.strictEqual(resPropietario.body.notificaciones[0].titulo, 'Orden 11');
 });
+
+test('Hardening 7: Emulador Wear OS activo recibe vibración y notificación de compra del usuario vinculado', async () => {
+  const app = express();
+  app.use(express.json());
+  app.use('/api/wearable', wearableRoutes);
+
+  const tokenUsuario = jwt.sign(
+    { id: 55, nombre: 'Ash', email: 'ash@test.local', roles: ['Usuario'], permisos: ['realizar_checkout'] },
+    process.env.JWT_SECRET,
+    { expiresIn: '1h' }
+  );
+
+  // 1. Limpiar estado y encender emulador (transmite telemetría sin JWT)
+  await peticion(app, 'POST', '/api/wearable/estado', { body: { conectado: false } });
+  const resTel = await peticion(app, 'POST', '/api/wearable/telemetria', {
+    body: { bpm: 80, bateria: 98, modo: 'MODO APERTURA', dispositivo: 'Wear OS Emulator' }
+  });
+  assert.strictEqual(resTel.status, 200);
+
+  // 2. Usuario web consulta telemetría / vincula, dispara vibración y realiza una compra
+  await peticion(app, 'GET', '/api/wearable/telemetria', { token: tokenUsuario });
+  const resVib = await peticion(app, 'POST', '/api/wearable/vibrar', { token: tokenUsuario });
+  assert.strictEqual(resVib.status, 200);
+
+  wearableController.encolarNotificacionParaUsuario(55, {
+    titulo: '¡Compra Exitosa!',
+    mensaje: 'Pedido #TCG-0100 - $950.00',
+    icono: 'compra',
+    vibrar: true
+  });
+
+  // 3. El emulador consulta /notificaciones (sin JWT) y recibe ambas alertas de su usuario vinculado
+  const resWatch = await peticion(app, 'GET', '/api/wearable/notificaciones');
+  assert.strictEqual(resWatch.status, 200);
+  assert.strictEqual(resWatch.body.total, 2);
+  assert.strictEqual(resWatch.body.notificaciones[0].icono, 'vibracion');
+  assert.strictEqual(resWatch.body.notificaciones[1].icono, 'compra');
+});

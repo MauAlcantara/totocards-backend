@@ -79,6 +79,11 @@ const obtenerTelemetria = (req, res) => {
     const ultimaTs = estadoGlobal.ultimaLectura ? new Date(estadoGlobal.ultimaLectura).getTime() : 0;
     const emuladorActivo = Boolean(ultimaTs && (Date.now() - ultimaTs <= 12000));
 
+    // Si el usuario autenticado está consultando un emulador activo aún sin dueño asignado, vincularlo automáticamente
+    if (req.usuarioLogueado && emuladorActivo && !estadoGlobal.usuarioVinculadoId) {
+        estadoGlobal.usuarioVinculadoId = req.usuarioLogueado.id;
+    }
+
     res.status(200).json({
         ...estadoGlobal,
         emuladorActivo,
@@ -89,6 +94,10 @@ const obtenerTelemetria = (req, res) => {
 
 // Probar vibración háptica en el reloj (POST /api/wearable/vibrar)
 const probarVibracion = (req, res) => {
+    if (req.usuarioLogueado && estadoGlobal.conectado && !estadoGlobal.usuarioVinculadoId) {
+        estadoGlobal.usuarioVinculadoId = req.usuarioLogueado.id;
+    }
+
     const nuevaAlerta = {
         id: Date.now(),
         idUsuario: req.usuarioLogueado ? req.usuarioLogueado.id : null,
@@ -235,6 +244,10 @@ const cambiarEstadoConexion = (req, res) => {
 
 // Encolar notificación directamente desde otros controladores (ej. pedidoController al comprar)
 const encolarNotificacionParaUsuario = (idUsuario, notif) => {
+    if (idUsuario && estadoGlobal.conectado && !estadoGlobal.usuarioVinculadoId) {
+        estadoGlobal.usuarioVinculadoId = idUsuario;
+    }
+
     const tituloConciso = enmascararDatosSensibles(notif.titulo || 'Alerta').trim().slice(0, 30);
     const mensajeCondensado = enmascararDatosSensibles(notif.mensaje || '').trim().slice(0, 45);
 
