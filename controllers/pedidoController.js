@@ -1,12 +1,29 @@
 const db = require('../config/db');
 const wearableController = require('./wearableController');
 
+const METODOS_PAGO_VALIDOS = ['tarjeta', 'paypal', 'spei'];
+
+const crearErrorNegocio = (mensaje) => {
+    const err = new Error(mensaje);
+    err.esErrorNegocio = true;
+    return err;
+};
+
 const crearPedido = async (req, res) => {
     const id_usuario = req.usuarioLogueado.id;
-    const { items, metodo_pago } = req.body; 
+    const { items, metodo_pago } = req.body;
 
     if (!items || !Array.isArray(items) || items.length === 0) {
         return res.status(400).json({ mensaje: 'El carrito está vacío o los datos son inválidos.' });
+    }
+
+    if (items.length > 50) {
+        return res.status(400).json({ mensaje: 'El pedido supera el máximo de artículos distintos permitidos.' });
+    }
+
+    const metodoNormalizado = typeof metodo_pago === 'string' ? metodo_pago.trim().toLowerCase() : '';
+    if (!METODOS_PAGO_VALIDOS.includes(metodoNormalizado)) {
+        return res.status(400).json({ mensaje: 'Método de pago inválido. Selecciona tarjeta, PayPal o SPEI.' });
     }
 
     // Validación defensiva y consolidación de cantidades (evitar manipulación de precios/duplicados)
@@ -19,14 +36,15 @@ const crearPedido = async (req, res) => {
             return res.status(400).json({ mensaje: 'Cada artículo debe tener un ID y una cantidad válida mayor a 0.' });
         }
 
-        if (cantidad > 50) {
+        const totalAcumulado = (mapaItems.get(id) || 0) + cantidad;
+        if (totalAcumulado > 50) {
             return res.status(400).json({ mensaje: 'No es posible comprar más de 50 unidades de un solo artículo.' });
         }
 
-        mapaItems.set(id, (mapaItems.get(id) || 0) + cantidad);
+        mapaItems.set(id, totalAcumulado);
     }
 
-    let client; 
+    let client;
 
     try {
         client = await db.connect();
@@ -52,7 +70,7 @@ const crearPedido = async (req, res) => {
             );
             
             if (checkProducto.rows.length === 0) {
-                throw new Error(`El producto con ID ${id_producto} ya no está disponible en la tienda.`);
+                throw crearErrorNegocio(`El producto con ID ${id_producto} ya no está disponible en la tienda.`);
             }
 
             const productoReal = checkProducto.rows[0];
@@ -68,12 +86,12 @@ const crearPedido = async (req, res) => {
 
                 const previasCompradas = parseInt(consultaHistorial.rows[0].total_comprado, 10);
                 if (previasCompradas + cantidad > 2) {
-                    throw new Error(`Límite alcanzado para la preventa "${productoReal.nombre}". Máximo 2 por cliente.`);
+                    throw crearErrorNegocio(`Límite alcanzado para la preventa "${productoReal.nombre}". Máximo 2 por cliente.`);
                 }
             }
 
             if (productoReal.stock < cantidad) {
-                throw new Error(`Stock insuficiente para: ${productoReal.nombre}. Solo quedan ${productoReal.stock} en inventario.`);
+                throw crearErrorNegocio(`Stock insuficiente para: ${productoReal.nombre}. Solo quedan ${productoReal.stock} en inventario.`);
             }
 
             let precioFinalItem = Number(productoReal.precio);
@@ -94,7 +112,7 @@ const crearPedido = async (req, res) => {
         const costoEnvio = envioGratisVerano ? 0 : 150.00;
         const totalCalculado = subtotalCalculado + costoEnvio;
 
-        const estadoInicial = (metodo_pago === 'spei') ? 'PENDIENTE' : 'PAGADO';
+        const estadoInicial = (metodoNormalizado === 'spei') ? 'PENDIENTE' : 'PAGADO';
 
         const insercionPedido = await client.query(
             'INSERT INTO Pedidos (id_usuario, total, estado_pedido) VALUES ($1, $2, $3) RETURNING id_pedido',
@@ -117,7 +135,7 @@ const crearPedido = async (req, res) => {
         await client.query('COMMIT');
 
         const codigo_orden = `TCG-${String(id_pedido).padStart(4, '0')}`;
-        const mensajeConfirmacion = (metodo_pago === 'spei')
+        const mensajeConfirmacion = (metodoNormalizado === 'spei')
             ? `¡Orden registrada! Pedido #${codigo_orden} pendiente de conciliación bancaria SPEI.`
             : `¡Compra asegurada! Pedido #${codigo_orden} en preparación.`;
 
@@ -144,7 +162,10 @@ const crearPedido = async (req, res) => {
     } catch (error) {
         if (client) await client.query('ROLLBACK');
         console.error('Error procesando el checkout:', error);
-        res.status(400).json({ mensaje: error.message || 'Error al conectar con la base de datos.' });
+        if (error.esErrorNegocio) {
+            return res.status(400).json({ mensaje: error.message });
+        }
+        res.status(500).json({ mensaje: 'Error interno al procesar el pedido.' });
     } finally {
         if (client) client.release();
     }

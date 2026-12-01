@@ -154,7 +154,13 @@ test('Integración 1 [Flujo Correcto]: Checkout con JWT real dispara notificaci�
   );
   assert.strictEqual(resCompra.status, 201);
 
-  const resReloj = await peticionHttpEnMemoria(app, 'GET', '/api/wearable/notificaciones');
+  // Sin sesión ni reloj vinculado no debe exponerse la notificación privada del comprador
+  const resSinSesion = await peticionHttpEnMemoria(app, 'GET', '/api/wearable/notificaciones');
+  assert.strictEqual(resSinSesion.status, 200);
+  assert.strictEqual(resSinSesion.body.total, 0);
+
+  // El comprador autenticado sí recibe su notificación real de compra
+  const resReloj = await peticionHttpEnMemoria(app, 'GET', '/api/wearable/notificaciones', undefined, tokenComprador);
   assert.strictEqual(resReloj.status, 200);
   assert.strictEqual(resReloj.body.total, 1);
   assert.strictEqual(resReloj.body.notificaciones[0].icono, 'compra');

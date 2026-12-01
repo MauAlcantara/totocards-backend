@@ -63,16 +63,21 @@ function peticionHttp(app, method, url, body, token) {
 
 test('SW-01 [Privacidad de notificaciones]: Oculta datos sensibles en pantalla bloqueada y enmascara tarjetas/tokens', async () => {
   const app = construirAppSmartwatch();
+  const tokenUsuario = jwt.sign(
+    { id: 10, nombre: 'Auditor SW', email: 'sw@test.local', roles: ['Usuario'], permisos: [] },
+    process.env.JWT_SECRET,
+    { expiresIn: '1h' }
+  );
 
   // Drenar cola previa
-  await peticionHttp(app, 'GET', '/api/wearable/notificaciones');
+  await peticionHttp(app, 'GET', '/api/wearable/notificaciones', undefined, tokenUsuario);
 
   // 1. Enviar notificación con datos sensibles ficticios (tarjeta y PIN) con reloj bloqueado
   const resBloqueada = await peticionHttp(app, 'POST', '/api/wearable/notificacion', {
     titulo: 'Pago con Tarjeta',
     mensaje: 'Cargo a 4532 0158 7741 9982 pin: 9841',
     pantallaBloqueada: true
-  });
+  }, tokenUsuario);
   assert.strictEqual(resBloqueada.status, 201);
   assert.strictEqual(resBloqueada.body.notificacion.titulo, 'Notificación Privada');
   assert.strictEqual(resBloqueada.body.notificacion.mensaje, '🔒 Contenido oculto en pantalla bloqueada');
@@ -84,11 +89,14 @@ test('SW-01 [Privacidad de notificaciones]: Oculta datos sensibles en pantalla b
     titulo: 'Compra aprobada',
     mensaje: 'Tarjeta 4532-0158-7741-9982 cvv: 123',
     pantallaBloqueada: false
-  });
+  }, tokenUsuario);
   assert.strictEqual(resEnmascarada.status, 201);
   assert.ok(resEnmascarada.body.notificacion.mensaje.includes('****-****'));
   assert.ok(resEnmascarada.body.notificacion.mensaje.includes('[PROTEGIDO]'));
   assert.ok(!resEnmascarada.body.notificacion.mensaje.includes('4532-0158'));
+
+  // Limpiar notificaciones de prueba del usuario 10
+  await peticionHttp(app, 'GET', '/api/wearable/notificaciones', undefined, tokenUsuario);
 });
 
 test('SW-02 [Permisos de sensores]: Revocar permiso BODY_SENSORS bloquea la función afectada y explica el motivo en Wear OS', () => {
@@ -174,17 +182,22 @@ test('SW-04 [Acceso físico]: Reloj bloqueado protege la pantalla y rechaza modi
 
 test('SW-05 [Sincronización]: Modificar pulso basal en el teléfono valida integridad fisiológica y actualiza el reloj', async () => {
   const app = construirAppSmartwatch();
+  const tokenUsuario = jwt.sign(
+    { id: 10, nombre: 'Auditor SW', email: 'sw@test.local', roles: ['Usuario'], permisos: [] },
+    process.env.JWT_SECRET,
+    { expiresIn: '1h' }
+  );
 
   // 1. Sincronización válida desde el teléfono (72 BPM)
-  const resValida = await peticionHttp(app, 'POST', '/api/wearable/calibrar', { pulsoBasal: 72 });
+  const resValida = await peticionHttp(app, 'POST', '/api/wearable/calibrar', { pulsoBasal: 72 }, tokenUsuario);
   assert.strictEqual(resValida.status, 200);
   assert.strictEqual(resValida.body.pulsoBasal, 72);
 
   // 2. Intento de inyección de pulso basal corrupto/fuera de rango (-50 BPM y 999 BPM)
-  const resInvalidaNeg = await peticionHttp(app, 'POST', '/api/wearable/calibrar', { pulsoBasal: -50 });
+  const resInvalidaNeg = await peticionHttp(app, 'POST', '/api/wearable/calibrar', { pulsoBasal: -50 }, tokenUsuario);
   assert.strictEqual(resInvalidaNeg.status, 400);
 
-  const resInvalidaAlta = await peticionHttp(app, 'POST', '/api/wearable/calibrar', { pulsoBasal: 999 });
+  const resInvalidaAlta = await peticionHttp(app, 'POST', '/api/wearable/calibrar', { pulsoBasal: 999 }, tokenUsuario);
   assert.strictEqual(resInvalidaAlta.status, 400);
 
   // 3. Verificar que el reloj conserva el valor íntegro (72 BPM) y no fue corrompido

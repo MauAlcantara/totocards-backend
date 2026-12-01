@@ -47,12 +47,19 @@ const obtenerMensajes = async (req, res) => {
 
 // Marcar como leído
 const marcarLeido = async (req, res) => {
-  const { id } = req.params;
+  const idNum = parseInt(req.params.id, 10);
+  if (isNaN(idNum) || idNum <= 0) {
+    return res.status(400).json({ mensaje: "ID de mensaje inválido." });
+  }
+
   try {
-    await db.query(
-      "UPDATE Mensajes_Soporte SET leido = TRUE WHERE id_mensaje = $1",
-      [id],
+    const resultado = await db.query(
+      "UPDATE Mensajes_Soporte SET leido = TRUE WHERE id_mensaje = $1 RETURNING id_mensaje",
+      [idNum],
     );
+    if (resultado.rows.length === 0) {
+      return res.status(404).json({ mensaje: "Mensaje no encontrado." });
+    }
     res.status(200).json({ mensaje: "Mensaje marcado como leído." });
   } catch (error) {
     res

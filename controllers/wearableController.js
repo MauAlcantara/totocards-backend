@@ -3,6 +3,7 @@
 // Estado global y reactivo de telemetría entre Wear OS (Emulador/Físico) y Frontend Web
 let estadoGlobal = {
     conectado: false,
+    usuarioVinculadoId: null,
     dispositivo: 'Sin dispositivo vinculado',
     modelo: 'Wear OS',
     protocolo: 'Bridge HTTP / 10.0.2.2',
@@ -14,8 +15,16 @@ let estadoGlobal = {
     ultimaLectura: null
 };
 
-// Cola de notificaciones pendientes para Wear OS (Práctica 4)
+// Cola de notificaciones pendientes para Wear OS (Práctica 4) con límite FIFO anti-DoS
+const MAX_COLA_NOTIFICACIONES = 50;
 let colaNotificaciones = [];
+
+const agregarNotificacionACola = (notificacion) => {
+    if (colaNotificaciones.length >= MAX_COLA_NOTIFICACIONES) {
+        colaNotificaciones.shift();
+    }
+    colaNotificaciones.push(notificacion);
+};
 
 // Recibir telemetría desde el emulador de Wear OS (POST /api/wearable/telemetria)
 const recibirTelemetria = (req, res) => {
@@ -46,8 +55,9 @@ const recibirTelemetria = (req, res) => {
     if (estadoGlobal.bpm > 95) {
         const yaExisteAlerta = colaNotificaciones.some(n => n.icono === 'corazon' && (Date.now() - n.id < 5000));
         if (!yaExisteAlerta) {
-            colaNotificaciones.push({
+            agregarNotificacionACola({
                 id: Date.now(),
+                idUsuario: estadoGlobal.usuarioVinculadoId || null,
                 titulo: '¡Alerta de Pulso!',
                 mensaje: `Pico de ${estadoGlobal.bpm} BPM alcanzado`,
                 icono: 'corazon',
@@ -81,13 +91,14 @@ const obtenerTelemetria = (req, res) => {
 const probarVibracion = (req, res) => {
     const nuevaAlerta = {
         id: Date.now(),
+        idUsuario: req.usuarioLogueado ? req.usuarioLogueado.id : null,
         titulo: 'Prueba Háptica',
         mensaje: 'Vibración detonada desde TotoCards Web',
         icono: 'vibracion',
         vibrar: true,
         timestamp: new Date().toISOString()
     };
-    colaNotificaciones.push(nuevaAlerta);
+    agregarNotificacionACola(nuevaAlerta);
 
     res.status(200).json({
         mensaje: 'Señal de vibración enviada al smartwatch',
@@ -130,7 +141,7 @@ const enviarNotificacion = (req, res) => {
         timestamp: new Date().toISOString()
     };
 
-    colaNotificaciones.push(notificacion);
+    agregarNotificacionACola(notificacion);
 
     res.status(201).json({
         mensaje: 'Notificación encolada para Wear OS',
@@ -147,8 +158,15 @@ const consumirNotificaciones = (req, res) => {
         pendientes = colaNotificaciones.filter(n => !n.idUsuario || n.idUsuario === idUsuarioSolicitante);
         colaNotificaciones = colaNotificaciones.filter(n => n.idUsuario && n.idUsuario !== idUsuarioSolicitante);
     } else {
-        pendientes = [...colaNotificaciones];
-        colaNotificaciones = [];
+        // Sin JWT (ej. emulador Wear OS): jamás exponer ni borrar notificaciones privadas de usuarios no vinculados
+        const idVinculado = estadoGlobal.conectado ? estadoGlobal.usuarioVinculadoId : null;
+        if (idVinculado !== null) {
+            pendientes = colaNotificaciones.filter(n => !n.idUsuario || n.idUsuario === idVinculado);
+            colaNotificaciones = colaNotificaciones.filter(n => n.idUsuario && n.idUsuario !== idVinculado);
+        } else {
+            pendientes = colaNotificaciones.filter(n => !n.idUsuario);
+            colaNotificaciones = colaNotificaciones.filter(n => Boolean(n.idUsuario));
+        }
     }
 
     res.status(200).json({
@@ -183,16 +201,30 @@ const recalibrarPulsoBasal = (req, res) => {
 const cambiarEstadoConexion = (req, res) => {
     const { conectado } = req.body;
     const nuevoEstado = Boolean(conectado);
+
+    // Vincular dispositivo requiere sesión activa para asociar el reloj al usuario correcto
+    if (nuevoEstado && !req.usuarioLogueado) {
+        return res.status(401).json({ mensaje: 'Debes iniciar sesión para vincular un dispositivo wearable.' });
+    }
+
     estadoGlobal.conectado = nuevoEstado;
 
     if (!nuevoEstado) {
+        const idADesvincular = estadoGlobal.usuarioVinculadoId || (req.usuarioLogueado ? req.usuarioLogueado.id : null);
+        if (idADesvincular) {
+            colaNotificaciones = colaNotificaciones.filter(n => n.idUsuario !== idADesvincular);
+        }
+        estadoGlobal.usuarioVinculadoId = null;
         estadoGlobal.bpm = 0;
         estadoGlobal.bateria = null;
         estadoGlobal.modo = 'DESCONECTADO';
         estadoGlobal.ultimaLectura = null;
-    } else if (!estadoGlobal.ultimaLectura) {
-        estadoGlobal.bpm = 0;
-        estadoGlobal.modo = 'ESPERANDO EMULADOR';
+    } else {
+        estadoGlobal.usuarioVinculadoId = req.usuarioLogueado.id;
+        if (!estadoGlobal.ultimaLectura) {
+            estadoGlobal.bpm = 0;
+            estadoGlobal.modo = 'ESPERANDO EMULADOR';
+        }
     }
 
     res.status(200).json({
@@ -206,7 +238,7 @@ const encolarNotificacionParaUsuario = (idUsuario, notif) => {
     const tituloConciso = enmascararDatosSensibles(notif.titulo || 'Alerta').trim().slice(0, 30);
     const mensajeCondensado = enmascararDatosSensibles(notif.mensaje || '').trim().slice(0, 45);
 
-    colaNotificaciones.push({
+    agregarNotificacionACola({
         id: Date.now(),
         idUsuario: idUsuario || null,
         titulo: tituloConciso,

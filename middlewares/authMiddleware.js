@@ -7,15 +7,17 @@ if (!JWT_SECRET) {
 
 const protegerRuta = (req, res, next) => {
     const authHeader = req.headers['authorization'];
-    const token = authHeader && authHeader.split(' ')[1];
+    const token = (typeof authHeader === 'string' && authHeader.startsWith('Bearer '))
+        ? authHeader.slice(7).trim()
+        : null;
 
     if (!token) {
         return res.status(401).json({ mensaje: 'Acceso denegado. No se encontró una sesión activa.' });
     }
 
     try {
-        const verificado = jwt.verify(token, JWT_SECRET);
-        req.usuarioLogueado = verificado; 
+        const verificado = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] });
+        req.usuarioLogueado = verificado;
         next();
     } catch (error) {
         return res.status(403).json({ mensaje: 'Sesión inválida o expirada.' });

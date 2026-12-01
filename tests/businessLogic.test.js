@@ -50,18 +50,11 @@ function determinarEstadoInicial(metodoPago) {
     return (metodoPago === 'spei') ? 'PENDIENTE' : 'PAGADO';
 }
 
-// 7. Validación de orígenes autorizados CORS
+const { esOrigenCorsPermitido } = require('../middlewares/securityMiddleware');
+
+// 7. Validación estricta de orígenes autorizados CORS (sin comodines vulnerables)
 function esOrigenPermitido(origin, origenesConfigurados = []) {
-    if (!origin) return true;
-    const origenesPorDefecto = [
-        'http://localhost:4200',
-        'http://localhost:3000',
-        'https://totocards-frontend.vercel.app',
-        'https://totocards.vercel.app',
-        'https://totocards-app.vercel.app'
-    ];
-    const todos = [...new Set([...origenesPorDefecto, ...origenesConfigurados])];
-    return todos.includes(origin) || /^https:\/\/totocards([a-zA-Z0-9-]*)\.vercel\.app$/.test(origin);
+    return esOrigenCorsPermitido(origin, origenesConfigurados);
 }
 
 // ==========================================
@@ -152,9 +145,9 @@ test('QA Pasarela de Pagos: Estado inicial según método de pago', () => {
     assert.strictEqual(determinarEstadoInicial('paypal'), 'PAGADO', 'PayPal aprobado debe quedar PAGADO');
 });
 
-test('QA Seguridad CORS: Permite totocards-frontend.vercel.app y despliegues autorizados', () => {
+test('QA Seguridad CORS: Permite totocards-frontend.vercel.app y bloquea subdominios maliciosos', () => {
     assert.strictEqual(esOrigenPermitido('https://totocards-frontend.vercel.app'), true, 'Debe permitir el frontend oficial en Vercel');
-    assert.strictEqual(esOrigenPermitido('https://totocards-frontend-git-main.vercel.app'), true, 'Debe permitir subdominios preview de Vercel');
+    assert.strictEqual(esOrigenPermitido('https://totocards-atacante.vercel.app'), false, 'Debe bloquear subdominios ajenos de Vercel');
     assert.strictEqual(esOrigenPermitido('https://totocards.vercel.app'), true, 'Debe permitir dominio alternativo en Vercel');
     assert.strictEqual(esOrigenPermitido('http://localhost:4200'), true, 'Debe permitir localhost en desarrollo');
     assert.strictEqual(esOrigenPermitido(null), true, 'Peticiones sin origen (móvil, curl) permitidas');
